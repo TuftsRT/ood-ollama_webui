@@ -138,9 +138,38 @@ cleanup() {
         echo "Removing Ollama state: $OLLAMA_STATE_DIR"
         rm -rf -- "$OLLAMA_STATE_DIR" || true
     fi
+
+    # Release the DATA_DIR session lock only if this job owns it.
+    if [[ -n "${SESSION_LOCK:-}" ]] && [[ -f "$SESSION_LOCK" ]] &&
+       [[ "$(awk '{print $1}' "$SESSION_LOCK" 2>/dev/null)" == "$SESSION_ID" ]]; then
+        rm -f -- "$SESSION_LOCK" || true
+    fi
 }
 
 trap cleanup EXIT INT TERM
+
+# ================================
+# One session per DATA_DIR
+# ================================
+# Open WebUI keeps its SQLite database (WAL mode) in DATA_DIR. WAL locking does
+# not work across nodes over NFS, so two jobs on different nodes sharing the
+# same DATA_DIR fail with "sqlite3.OperationalError: locking protocol".
+SESSION_ID="${SLURM_JOB_ID:-$$}"
+SESSION_LOCK="${HOST_DATA_DIR}/.ood-webui-session"
+if [[ -f "$SESSION_LOCK" ]]; then
+    read -r other_job other_host < "$SESSION_LOCK" || true
+    if [[ -n "${other_job:-}" ]] && [[ "$other_job" != "$SESSION_ID" ]] &&
+       squeue -h -j "$other_job" -o %T 2>/dev/null | grep -qE 'RUNNING|COMPLETING'; then
+        echo "❌ Another Open WebUI session (Slurm job ${other_job} on ${other_host:-unknown}) is already using this data directory:"
+        echo "     $HOST_DATA_DIR"
+        echo "   Two sessions cannot share one data directory. Delete the other session in"
+        echo "   Open OnDemand (My Interactive Sessions) or run: scancel ${other_job}"
+        echo "   Or launch this session with a different 'Open WebUI data directory'."
+        SESSION_LOCK=""   # not ours: do not remove it in cleanup
+        exit 1
+    fi
+fi
+echo "$SESSION_ID $(hostname)" > "$SESSION_LOCK"
 
 # ================================
 # Environment Setup
