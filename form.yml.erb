@@ -57,7 +57,10 @@ attributes:
     directory: /cluster/tufts
     show_hidden: true
     show_files: false
-    help: "Specifies the base directory for storing data such as uploads, cache, and vector database files. If left unset, it defaults to **${HOME}/open-webui/data**."
+    help: |
+      Specifies the base directory for storing data such as uploads, cache, and vector database files. If left unset, it defaults to **${HOME}/open-webui/data**.
+
+      Only one session can use a data directory at a time. If a session using this directory is already running, delete it first or choose a different directory; otherwise the new session will exit at startup.
     favorites:
       - /cluster/tufts
       - /cluster/home
