@@ -67,6 +67,31 @@ if [[ ! -w "$HOST_SEARXNG_CACHE_DIR" ]]; then
     exit 1
 fi
 
+# ================================
+# Ollama model directory binds
+# ================================
+# Ollama >= 0.40 (bundled with Open WebUI 0.13.x) must write to
+# <models>/manifests-v2 and <models>/metadata on every model listing. If the user
+# cannot write to the (shared) models dir, /api/tags fails with
+# "mkdir .../manifests-v2: permission denied" and Open WebUI shows no models.
+# For read-only model dirs, give each job a private writable models dir and
+# bind the shared blobs/ and manifests/ into it read-only.
+OLLAMA_STATE_DIR=""
+if [[ -w "$HOST_MODEL_DIR" ]] && { [[ ! -e "${HOST_MODEL_DIR}/models" ]] || [[ -w "${HOST_MODEL_DIR}/models" ]]; }; then
+    MODEL_BINDS=(--bind "$HOST_MODEL_DIR:$CONTAINER_MODEL_DIR")
+    echo "📁 Model dir is writable: binding it directly"
+else
+    OLLAMA_STATE_DIR="$(mktemp -d "${SEARXNG_CACHE_ROOT%/}/ollama-state-${RUN_USER}-${SEARXNG_CACHE_ID}.XXXXXX")"
+    chmod 700 "$OLLAMA_STATE_DIR"
+    mkdir -p "${OLLAMA_STATE_DIR}/models/blobs" "${OLLAMA_STATE_DIR}/models/manifests"
+    MODEL_BINDS=(
+        --bind "$OLLAMA_STATE_DIR:$CONTAINER_MODEL_DIR"
+        --bind "${HOST_MODEL_DIR}/models/blobs:${CONTAINER_MODEL_DIR}/models/blobs:ro"
+        --bind "${HOST_MODEL_DIR}/models/manifests:${CONTAINER_MODEL_DIR}/models/manifests:ro"
+    )
+    echo "📁 Model dir is read-only: using shared blobs/manifests + per-job state in $OLLAMA_STATE_DIR"
+fi
+
 KEY_FILE="${HOST_DATA_DIR}/.webui_secret_key"
 SEARXNG_SETTINGS_FILE="${HOST_SEARXNG_DIR}/settings.yml"
 
@@ -104,6 +129,14 @@ cleanup() {
        [[ "$(basename "$HOST_SEARXNG_CACHE_DIR")" == searxng-cache-* ]]; then
         echo "Removing SearXNG cache: $HOST_SEARXNG_CACHE_DIR"
         rm -rf -- "$HOST_SEARXNG_CACHE_DIR" || true
+    fi
+
+    # Remove only this session's private Ollama state (never the shared models).
+    if [[ -n "${OLLAMA_STATE_DIR:-}" ]] &&
+       [[ -d "$OLLAMA_STATE_DIR" ]] &&
+       [[ "$(basename "$OLLAMA_STATE_DIR")" == ollama-state-* ]]; then
+        echo "Removing Ollama state: $OLLAMA_STATE_DIR"
+        rm -rf -- "$OLLAMA_STATE_DIR" || true
     fi
 }
 
@@ -336,7 +369,7 @@ echo "📁 Container WebUI:   $DATA_DIR"
 singularity exec \
     --nv \
     --bind "$HOST_DATA_DIR:$CONTAINER_DATA_DIR" \
-    --bind "$HOST_MODEL_DIR:$CONTAINER_MODEL_DIR" \
+    "${MODEL_BINDS[@]}" \
     --env "PORT=$PORT" \
     --env "HOST=$HOST" \
     --env "DATA_DIR=$DATA_DIR" \
@@ -346,6 +379,7 @@ singularity exec \
     --env "OLLAMA_BASE_URL=$OLLAMA_BASE_URL" \
     --env "OLLAMA_BASE_URLS=$OLLAMA_BASE_URLS" \
     --env "OLLAMA_MODELS=$OLLAMA_MODELS" \
+    --env "OLLAMA_NOPRUNE=true" \
     --env "ENABLE_WEB_SEARCH=$ENABLE_WEB_SEARCH" \
     --env "WEB_SEARCH_ENGINE=$WEB_SEARCH_ENGINE" \
     --env "SEARXNG_QUERY_URL=$SEARXNG_QUERY_URL" \
